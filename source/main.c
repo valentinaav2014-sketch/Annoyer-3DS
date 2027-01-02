@@ -27,7 +27,7 @@
 #define PERSONALITY_KIND 2
 
 // Rare button chance: 1 in 100 valid swipes.
-#define SECRET_CHANCE 100
+#define SECRET_CHANCE 2
 
 // Fake crash display duration.
 #define CRASH_DURATION 3500
