@@ -15,16 +15,16 @@
 #define MESSAGE_TIME 3000
 #define TALK_TIME 2400
 
+#define INTRO_DURATION (MESSAGE_COUNT * MESSAGE_TIME)
+
 #define SAVE_PATH "sdmc:/3ds/Annoyer/settings.dat"
 #define SAVE_MAGIC 0x414E4E59
 #define SAVE_VERSION 1
 
-// Personality values
 #define PERSONALITY_NONE 0
 #define PERSONALITY_MEAN 1
 #define PERSONALITY_KIND 2
 
-// Persistent settings
 typedef struct
 {
     uint32_t magic;
@@ -62,18 +62,17 @@ static void defaultSettings(AnnoyerSave* settings)
 
     settings->setupComplete = 0;
     settings->birthdayEnabled = 1;
-
     settings->personality = PERSONALITY_NONE;
 }
 
-// Create save directories
+// Prepare save directory
 static void prepareSaveDirectory(void)
 {
     mkdir("sdmc:/3ds", 0777);
     mkdir("sdmc:/3ds/Annoyer", 0777);
 }
 
-// Save settings to SD card
+// Save settings
 static bool saveSettings(const AnnoyerSave* settings)
 {
     prepareSaveDirectory();
@@ -98,7 +97,7 @@ static bool saveSettings(const AnnoyerSave* settings)
            closeResult == 0;
 }
 
-// Validate loaded settings
+// Validate settings
 static bool validSettings(const AnnoyerSave* settings)
 {
     if (settings->magic != SAVE_MAGIC)
@@ -128,7 +127,7 @@ static bool validSettings(const AnnoyerSave* settings)
     return true;
 }
 
-// Load settings from SD card
+// Load settings
 static bool loadSettings(AnnoyerSave* settings)
 {
     FILE* file = fopen(SAVE_PATH, "rb");
@@ -158,7 +157,7 @@ static bool loadSettings(AnnoyerSave* settings)
     return true;
 }
 
-// Draw a line
+// Draw line
 static void drawLine(float x1, float y1,
                      float x2, float y2)
 {
@@ -209,12 +208,14 @@ static void drawWaveform(bool talking, int phase)
     float startX = 65.0f;
     float baseline = 170.0f;
 
+    // Silent mouth
     if (!talking)
     {
         drawLine(65, baseline, 335, baseline);
         return;
     }
 
+    // Moving waveform
     for (int i = 0; i < 16; i++)
     {
         int a = (i + phase) % 16;
@@ -234,7 +235,7 @@ int main(int argc, char* argv[])
 {
     PrintConsole bottomScreen;
 
-    // Load or create persistent settings
+    // Load persistent settings
     AnnoyerSave settings;
 
     bool saveReady = loadSettings(&settings);
@@ -274,7 +275,7 @@ int main(int argc, char* argv[])
     C2D_TextOptimize(&status);
     C2D_TextOptimize(&host);
 
-    // Message tracking
+    // Introduction timer
     u64 startTime = osGetTime();
 
     int lastSlot = -1;
@@ -292,14 +293,33 @@ int main(int argc, char* argv[])
         u64 now = osGetTime();
         u64 elapsed = now - startTime;
 
-        int slot =
-            (elapsed / MESSAGE_TIME) % MESSAGE_COUNT;
+        bool introFinished = elapsed >= INTRO_DURATION;
 
-        bool talking =
-            (elapsed % MESSAGE_TIME) < TALK_TIME;
+        int slot = -1;
+        bool talking = false;
 
-        // Update bottom screen
-        if (slot != lastSlot || talking != lastTalking)
+        if (!introFinished)
+        {
+            slot = (int)(elapsed / MESSAGE_TIME);
+
+            u64 messageElapsed = elapsed % MESSAGE_TIME;
+
+            // Messages that contain only "..." never animate.
+            bool isEllipsis =
+                strcmp(messages[slot], "...") == 0;
+
+            talking =
+                messageElapsed < TALK_TIME &&
+                !isEllipsis;
+        }
+
+        // Use MESSAGE_COUNT as the permanent idle state.
+        int displaySlot = introFinished ?
+            MESSAGE_COUNT : slot;
+
+        // Update bottom screen only when necessary
+        if (displaySlot != lastSlot ||
+            talking != lastTalking)
         {
             consoleSelect(&bottomScreen);
             consoleClear();
@@ -322,18 +342,19 @@ int main(int argc, char* argv[])
                 printf(" SAVE DATA: ERROR\n");
 
             printf(" SETUP: %s\n",
-                settings.setupComplete ? "COMPLETE" : "PENDING");
+                settings.setupComplete ?
+                "COMPLETE" : "PENDING");
 
             printf(" PRESS START TO EXIT");
 
-            lastSlot = slot;
+            lastSlot = displaySlot;
             lastTalking = talking;
         }
 
-        // Blinking
+        // Occasional blinking
         bool blink = (now % 5000) < 140;
 
-        // ECG animation
+        // ECG moves only while Annoyer is speaking
         int phase = talking ?
             (int)((elapsed / 110) % 16) : 0;
 
