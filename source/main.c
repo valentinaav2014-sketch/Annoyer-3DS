@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 
 #define GREEN C2D_Color32(80, 255, 60, 255)
@@ -25,6 +26,12 @@
 #define PERSONALITY_MEAN 1
 #define PERSONALITY_KIND 2
 
+// Rare button chance: 1 in 100 valid swipes.
+#define SECRET_CHANCE 100
+
+// Fake crash display duration.
+#define CRASH_DURATION 3500
+
 typedef struct
 {
     uint32_t magic;
@@ -36,6 +43,9 @@ typedef struct
     uint8_t personality;
     uint8_t birthdayDay;
     uint8_t birthdayMonth;
+
+    // Reuses the old structure's padding byte.
+    uint8_t crashEventUsed;
 
     uint16_t birthdayYear;
 
@@ -63,6 +73,7 @@ static void defaultSettings(AnnoyerSave* settings)
     settings->setupComplete = 0;
     settings->birthdayEnabled = 1;
     settings->personality = PERSONALITY_NONE;
+    settings->crashEventUsed = 0;
 }
 
 // Prepare save directory
@@ -122,6 +133,9 @@ static bool validSettings(const AnnoyerSave* settings)
         return false;
 
     if (settings->birthdayYear > 9999)
+        return false;
+
+    if (settings->crashEventUsed > 1)
         return false;
 
     return true;
@@ -208,14 +222,12 @@ static void drawWaveform(bool talking, int phase)
     float startX = 65.0f;
     float baseline = 170.0f;
 
-    // Silent mouth
     if (!talking)
     {
         drawLine(65, baseline, 335, baseline);
         return;
     }
 
-    // Moving waveform
     for (int i = 0; i < 16; i++)
     {
         int a = (i + phase) % 16;
@@ -228,6 +240,60 @@ static void drawWaveform(bool talking, int phase)
         float y2 = baseline + wave[b];
 
         drawLine(x1, y1, x2, y2);
+    }
+}
+
+// Fake crash screen
+static void showFakeCrash(
+    C3D_RenderTarget* top,
+    PrintConsole* bottomScreen,
+    C2D_Text* crashTitle,
+    C2D_Text* crashStatus
+)
+{
+    u64 crashStart = osGetTime();
+
+    while (aptMainLoop() &&
+           osGetTime() - crashStart < CRASH_DURATION)
+    {
+        hidScanInput();
+
+        consoleSelect(bottomScreen);
+        consoleClear();
+
+        printf("\x1b[32m");
+        printf("\n\n");
+        printf(" FATAL ERROR: HOST.exe\n\n");
+
+        printf(" HOST WAS TOO DUMB TO READ\n");
+        printf(" \"DO NOT CLICK THE BUTTON\"\n");
+        printf(" AND CLICKED ANYWAY.\n\n");
+
+        printf(" ANNOYER.EXE IS TERMINATING.\n\n");
+        printf(" GOODBYE.\n");
+
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+
+        C2D_TargetClear(top, BLACK);
+        C2D_SceneBegin(top);
+
+        C2D_DrawText(
+            crashTitle,
+            C2D_WithColor | C2D_AlignCenter,
+            200, 75, 0,
+            1.0f, 1.0f, GREEN
+        );
+
+        drawLine(45, 115, 355, 115);
+
+        C2D_DrawText(
+            crashStatus,
+            C2D_WithColor | C2D_AlignCenter,
+            200, 140, 0,
+            0.7f, 0.7f, GREEN
+        );
+
+        C3D_FrameEnd(0);
     }
 }
 
@@ -248,11 +314,9 @@ int main(int argc, char* argv[])
 
     gfxInitDefault();
 
-    // Bottom screen console
     consoleInit(GFX_BOTTOM, &bottomScreen);
     consoleSelect(&bottomScreen);
 
-    // Graphics initialization
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
     C2D_Prepare();
@@ -260,32 +324,62 @@ int main(int argc, char* argv[])
     C3D_RenderTarget* top =
         C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
-    // Top screen text
     C2D_TextBuf textBuffer = C2D_TextBufNew(256);
 
     C2D_Text title;
     C2D_Text status;
     C2D_Text host;
 
+    C2D_Text crashTitle;
+    C2D_Text crashStatus;
+
     C2D_TextParse(&title, textBuffer, "ANNOYER.EXE");
     C2D_TextParse(&status, textBuffer, "[ HOST DETECTED ]");
     C2D_TextParse(&host, textBuffer, "STATUS: INFILTRATING");
 
+    C2D_TextParse(
+        &crashTitle,
+        textBuffer,
+        "FATAL ERROR"
+    );
+
+    C2D_TextParse(
+        &crashStatus,
+        textBuffer,
+        "ANNOYER.EXE TERMINATING"
+    );
+
     C2D_TextOptimize(&title);
     C2D_TextOptimize(&status);
     C2D_TextOptimize(&host);
+    C2D_TextOptimize(&crashTitle);
+    C2D_TextOptimize(&crashStatus);
+
+    // Random generator
+    srand((unsigned int)osGetTime());
 
     // Introduction timer
     u64 startTime = osGetTime();
 
     int lastSlot = -1;
     bool lastTalking = false;
+    bool lastRevealed = false;
+
+    // Secret event state
+    bool secretRevealed = false;
+    bool crashTriggered = false;
+
+    // Swipe tracking
+    bool trackingSwipe = false;
+    int swipeStartX = 0;
+    int swipeStartY = 0;
 
     while (aptMainLoop())
     {
         hidScanInput();
 
         u32 kDown = hidKeysDown();
+        u32 kHeld = hidKeysHeld();
 
         if (kDown & KEY_START)
             break;
@@ -304,7 +398,6 @@ int main(int argc, char* argv[])
 
             u64 messageElapsed = elapsed % MESSAGE_TIME;
 
-            // Messages that contain only "..." never animate.
             bool isEllipsis =
                 strcmp(messages[slot], "...") == 0;
 
@@ -313,18 +406,91 @@ int main(int argc, char* argv[])
                 !isEllipsis;
         }
 
-        // Use MESSAGE_COUNT as the permanent idle state.
+        // Touchscreen handling
+        if (introFinished &&
+            !settings.crashEventUsed &&
+            !secretRevealed)
+        {
+            if (kHeld & KEY_TOUCH)
+            {
+                touchPosition touch;
+                hidTouchRead(&touch);
+
+                if (!trackingSwipe)
+                {
+                    trackingSwipe = true;
+
+                    swipeStartX = touch.px;
+                    swipeStartY = touch.py;
+                }
+            }
+            else if (trackingSwipe)
+            {
+                touchPosition touch;
+                hidTouchRead(&touch);
+
+                int deltaX = (int)touch.px - swipeStartX;
+                int deltaY = (int)touch.py - swipeStartY;
+
+                trackingSwipe = false;
+
+                // A left swipe must be reasonably horizontal.
+                if (deltaX <= -80 &&
+                    abs(deltaY) <= 60)
+                {
+                    // Annoyer must randomly decide to reveal it.
+                    if ((rand() % SECRET_CHANCE) == 0)
+                    {
+                        secretRevealed = true;
+                    }
+                }
+            }
+        }
+
+        // Check whether the secret button was touched.
+        if (secretRevealed && !crashTriggered &&
+            (kDown & KEY_TOUCH))
+        {
+            touchPosition touch;
+            hidTouchRead(&touch);
+
+            // Button hitbox on the bottom touchscreen.
+            if (touch.px >= 75 &&
+                touch.px <= 245 &&
+                touch.py >= 125 &&
+                touch.py <= 175)
+            {
+                crashTriggered = true;
+
+                settings.crashEventUsed = 1;
+
+                if (saveSettings(&settings))
+                    saveReady = true;
+
+                showFakeCrash(
+                    top,
+                    &bottomScreen,
+                    &crashTitle,
+                    &crashStatus
+                );
+
+                break;
+            }
+        }
+
         int displaySlot = introFinished ?
             MESSAGE_COUNT : slot;
 
-        // Update bottom screen only when necessary
+        // Refresh bottom screen when something changes.
         if (displaySlot != lastSlot ||
-            talking != lastTalking)
+            talking != lastTalking ||
+            secretRevealed != lastRevealed)
         {
             consoleSelect(&bottomScreen);
             consoleClear();
 
             printf("\x1b[32m");
+
             printf("==============================\n");
             printf("         MESSAGE.LOG\n");
             printf("==============================\n\n");
@@ -334,27 +500,39 @@ int main(int argc, char* argv[])
             else
                 printf("> ...\n\n");
 
-            printf("------------------------------\n");
+            if (secretRevealed)
+            {
+                printf(" DON'T TOUCH THAT.\n\n");
 
-            if (saveReady)
-                printf(" SAVE DATA: READY\n");
+                printf("\n\n\n\n\n\n\n\n");
+
+                printf("       [ DO NOT CLICK ]\n");
+            }
             else
-                printf(" SAVE DATA: ERROR\n");
+            {
+                printf("------------------------------\n");
 
-            printf(" SETUP: %s\n",
-                settings.setupComplete ?
-                "COMPLETE" : "PENDING");
+                if (saveReady)
+                    printf(" SAVE DATA: READY\n");
+                else
+                    printf(" SAVE DATA: ERROR\n");
 
-            printf(" PRESS START TO EXIT");
+                printf(" SETUP: %s\n",
+                    settings.setupComplete ?
+                    "COMPLETE" : "PENDING");
+
+                printf(" PRESS START TO EXIT");
+            }
 
             lastSlot = displaySlot;
             lastTalking = talking;
+            lastRevealed = secretRevealed;
         }
 
         // Occasional blinking
         bool blink = (now % 5000) < 140;
 
-        // ECG moves only while Annoyer is speaking
+        // ECG moves only while speaking.
         int phase = talking ?
             (int)((elapsed / 110) % 16) : 0;
 
