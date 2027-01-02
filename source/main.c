@@ -3,6 +3,10 @@
 #include <citro2d.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
 
 #define GREEN C2D_Color32(80, 255, 60, 255)
 #define BLACK C2D_Color32(0, 0, 0, 255)
@@ -10,6 +14,35 @@
 #define MESSAGE_COUNT 5
 #define MESSAGE_TIME 3000
 #define TALK_TIME 2400
+
+#define SAVE_PATH "sdmc:/3ds/Annoyer/settings.dat"
+#define SAVE_MAGIC 0x414E4E59
+#define SAVE_VERSION 1
+
+// Personality values
+#define PERSONALITY_NONE 0
+#define PERSONALITY_MEAN 1
+#define PERSONALITY_KIND 2
+
+// Persistent settings
+typedef struct
+{
+    uint32_t magic;
+    uint16_t version;
+
+    uint8_t setupComplete;
+    uint8_t birthdayEnabled;
+
+    uint8_t personality;
+    uint8_t birthdayDay;
+    uint8_t birthdayMonth;
+
+    uint16_t birthdayYear;
+
+    int32_t lastPersonalityRollDate;
+    int32_t lastBirthdayEventYear;
+
+} AnnoyerSave;
 
 static const char* messages[MESSAGE_COUNT] = {
     "HELLO, HOST.",
@@ -19,6 +52,113 @@ static const char* messages[MESSAGE_COUNT] = {
     "WHY ARE YOU STARING?"
 };
 
+// Default settings
+static void defaultSettings(AnnoyerSave* settings)
+{
+    memset(settings, 0, sizeof(AnnoyerSave));
+
+    settings->magic = SAVE_MAGIC;
+    settings->version = SAVE_VERSION;
+
+    settings->setupComplete = 0;
+    settings->birthdayEnabled = 1;
+
+    settings->personality = PERSONALITY_NONE;
+}
+
+// Create save directories
+static void prepareSaveDirectory(void)
+{
+    mkdir("sdmc:/3ds", 0777);
+    mkdir("sdmc:/3ds/Annoyer", 0777);
+}
+
+// Save settings to SD card
+static bool saveSettings(const AnnoyerSave* settings)
+{
+    prepareSaveDirectory();
+
+    FILE* file = fopen(SAVE_PATH, "wb");
+
+    if (file == NULL)
+        return false;
+
+    size_t written = fwrite(
+        settings,
+        sizeof(AnnoyerSave),
+        1,
+        file
+    );
+
+    int flushResult = fflush(file);
+    int closeResult = fclose(file);
+
+    return written == 1 &&
+           flushResult == 0 &&
+           closeResult == 0;
+}
+
+// Validate loaded settings
+static bool validSettings(const AnnoyerSave* settings)
+{
+    if (settings->magic != SAVE_MAGIC)
+        return false;
+
+    if (settings->version != SAVE_VERSION)
+        return false;
+
+    if (settings->setupComplete > 1)
+        return false;
+
+    if (settings->birthdayEnabled > 1)
+        return false;
+
+    if (settings->personality > PERSONALITY_KIND)
+        return false;
+
+    if (settings->birthdayDay > 31)
+        return false;
+
+    if (settings->birthdayMonth > 12)
+        return false;
+
+    if (settings->birthdayYear > 9999)
+        return false;
+
+    return true;
+}
+
+// Load settings from SD card
+static bool loadSettings(AnnoyerSave* settings)
+{
+    FILE* file = fopen(SAVE_PATH, "rb");
+
+    if (file == NULL)
+        return false;
+
+    AnnoyerSave loaded;
+
+    size_t read = fread(
+        &loaded,
+        sizeof(AnnoyerSave),
+        1,
+        file
+    );
+
+    fclose(file);
+
+    if (read != 1)
+        return false;
+
+    if (!validSettings(&loaded))
+        return false;
+
+    *settings = loaded;
+
+    return true;
+}
+
+// Draw a line
 static void drawLine(float x1, float y1,
                      float x2, float y2)
 {
@@ -69,14 +209,12 @@ static void drawWaveform(bool talking, int phase)
     float startX = 65.0f;
     float baseline = 170.0f;
 
-    // Idle mouth
     if (!talking)
     {
         drawLine(65, baseline, 335, baseline);
         return;
     }
 
-    // Moving waveform while speaking
     for (int i = 0; i < 16; i++)
     {
         int a = (i + phase) % 16;
@@ -96,9 +234,20 @@ int main(int argc, char* argv[])
 {
     PrintConsole bottomScreen;
 
+    // Load or create persistent settings
+    AnnoyerSave settings;
+
+    bool saveReady = loadSettings(&settings);
+
+    if (!saveReady)
+    {
+        defaultSettings(&settings);
+        saveReady = saveSettings(&settings);
+    }
+
     gfxInitDefault();
 
-    // Bottom screen message console
+    // Bottom screen console
     consoleInit(GFX_BOTTOM, &bottomScreen);
     consoleSelect(&bottomScreen);
 
@@ -125,7 +274,7 @@ int main(int argc, char* argv[])
     C2D_TextOptimize(&status);
     C2D_TextOptimize(&host);
 
-    // Message sequence tracking
+    // Message tracking
     u64 startTime = osGetTime();
 
     int lastSlot = -1;
@@ -143,14 +292,13 @@ int main(int argc, char* argv[])
         u64 now = osGetTime();
         u64 elapsed = now - startTime;
 
-        // Messages appear one at a time
-        int slot = (elapsed / MESSAGE_TIME) % MESSAGE_COUNT;
+        int slot =
+            (elapsed / MESSAGE_TIME) % MESSAGE_COUNT;
 
-        // Annoyer talks for part of each message interval
         bool talking =
             (elapsed % MESSAGE_TIME) < TALK_TIME;
 
-        // Update bottom screen only when necessary
+        // Update bottom screen
         if (slot != lastSlot || talking != lastTalking)
         {
             consoleSelect(&bottomScreen);
@@ -167,16 +315,25 @@ int main(int argc, char* argv[])
                 printf("> ...\n\n");
 
             printf("------------------------------\n");
+
+            if (saveReady)
+                printf(" SAVE DATA: READY\n");
+            else
+                printf(" SAVE DATA: ERROR\n");
+
+            printf(" SETUP: %s\n",
+                settings.setupComplete ? "COMPLETE" : "PENDING");
+
             printf(" PRESS START TO EXIT");
 
             lastSlot = slot;
             lastTalking = talking;
         }
 
-        // Occasional blinking
+        // Blinking
         bool blink = (now % 5000) < 140;
 
-        // Waveform only animates while talking
+        // ECG animation
         int phase = talking ?
             (int)((elapsed / 110) % 16) : 0;
 
@@ -186,7 +343,6 @@ int main(int argc, char* argv[])
         C2D_TargetClear(top, BLACK);
         C2D_SceneBegin(top);
 
-        // Header
         C2D_DrawText(
             &title,
             C2D_WithColor | C2D_AlignCenter,
@@ -203,14 +359,11 @@ int main(int argc, char* argv[])
             0.75f, 0.75f, GREEN
         );
 
-        // Larger eyes
         drawEye(140, 112, blink);
         drawEye(260, 112, blink);
 
-        // Larger mouth
         drawWaveform(talking, phase);
 
-        // Status
         C2D_DrawText(
             &host,
             C2D_WithColor | C2D_AlignCenter,
