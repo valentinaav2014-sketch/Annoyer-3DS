@@ -7,29 +7,47 @@
 #define GREEN C2D_Color32(80, 255, 60, 255)
 #define BLACK C2D_Color32(0, 0, 0, 255)
 
-static void drawLine(float x1, float y1, float x2, float y2)
+#define MESSAGE_COUNT 5
+#define MESSAGE_TIME 3000
+#define TALK_TIME 2400
+
+static const char* messages[MESSAGE_COUNT] = {
+    "HELLO, HOST.",
+    "I AM ANNOYER.",
+    "YOUR CONSOLE IS MINE.",
+    "...",
+    "WHY ARE YOU STARING?"
+};
+
+static void drawLine(float x1, float y1,
+                     float x2, float y2)
 {
-    C2D_DrawLine(x1, y1, GREEN, x2, y2, GREEN, 2.5f, 0.0f);
+    C2D_DrawLine(
+        x1, y1, GREEN,
+        x2, y2, GREEN,
+        3.0f, 0.0f
+    );
 }
 
-// Draw an incomplete circular eye using curved line segments
+// Complete circular eyes
 static void drawEye(float cx, float cy, bool blink)
 {
     if (blink)
     {
-        drawLine(cx - 19, cy, cx + 19, cy);
+        drawLine(cx - 27, cy, cx + 27, cy);
         return;
     }
 
-    float previousX = cx + 19.0f;
+    float previousX = cx + 27.0f;
     float previousY = cy;
 
-    for (int i = 1; i <= 36; i++)
+    for (int i = 1; i <= 48; i++)
     {
-        float angle = 6.2831853f * i / 36.0f;
+        float angle =
+            6.2831853f * (float)i / 48.0f;
 
-        float x = cx + 19.0f * cosf(angle);
-        float y = cy + 19.0f * sinf(angle);
+        float x = cx + 27.0f * cosf(angle);
+        float y = cy + 27.0f * sinf(angle);
 
         drawLine(previousX, previousY, x, y);
 
@@ -38,25 +56,34 @@ static void drawEye(float cx, float cy, bool blink)
     }
 }
 
-// ECG waveform mouth
-static void drawWaveform(int phase)
+// ECG mouth
+static void drawWaveform(bool talking, int phase)
 {
-    const float wave[] = {
-        0, 0, 0, 0, -3, -3, 18, -25,
-        5, 0, 0, 0, 0, 0, -3, 3
+    const float wave[16] = {
+        0, 0, -4, 4,
+        0, 0, -8, 12,
+        -34, 27, -5, 0,
+        0, 0, 0, 0
     };
 
-    const int count = 16;
-    float startX = 112.0f;
-    float baseline = 155.0f;
+    float startX = 65.0f;
+    float baseline = 170.0f;
 
-    for (int i = 0; i < count; i++)
+    // Idle mouth
+    if (!talking)
     {
-        int a = (i + phase) % count;
-        int b = (i + phase + 1) % count;
+        drawLine(65, baseline, 335, baseline);
+        return;
+    }
 
-        float x1 = startX + i * 11.0f;
-        float x2 = startX + (i + 1) * 11.0f;
+    // Moving waveform while speaking
+    for (int i = 0; i < 16; i++)
+    {
+        int a = (i + phase) % 16;
+        int b = (i + phase + 1) % 16;
+
+        float x1 = startX + i * 17.0f;
+        float x2 = startX + (i + 1) * 17.0f;
 
         float y1 = baseline + wave[a];
         float y2 = baseline + wave[b];
@@ -71,19 +98,19 @@ int main(int argc, char* argv[])
 
     gfxInitDefault();
 
-    // Keep the message log on the bottom screen
+    // Bottom screen message console
     consoleInit(GFX_BOTTOM, &bottomScreen);
     consoleSelect(&bottomScreen);
 
-    // Initialize Citro3D and Citro2D
+    // Graphics initialization
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
-C2D_Prepare();
+    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    C2D_Prepare();
 
     C3D_RenderTarget* top =
         C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
-    // Top-screen text
+    // Top screen text
     C2D_TextBuf textBuffer = C2D_TextBufNew(256);
 
     C2D_Text title;
@@ -98,22 +125,12 @@ C2D_Prepare();
     C2D_TextOptimize(&status);
     C2D_TextOptimize(&host);
 
-    // Bottom-screen message log
-    printf("\x1b[32m");
-    printf("================================\n");
-    printf("          MESSAGE.LOG\n");
-    printf("================================\n\n");
+    // Message sequence tracking
+    u64 startTime = osGetTime();
 
-    printf("> HELLO, HOST.\n\n");
-    printf("> I AM ANNOYER.\n\n");
-    printf("> YOUR CONSOLE IS MINE.\n\n");
-    printf("> ...\n\n");
-    printf("> WHY ARE YOU STARING?\n\n");
+    int lastSlot = -1;
+    bool lastTalking = false;
 
-    printf("--------------------------------\n");
-    printf(" PRESS START TO EXIT");
-
-    // Main loop
     while (aptMainLoop())
     {
         hidScanInput();
@@ -124,47 +141,89 @@ C2D_Prepare();
             break;
 
         u64 now = osGetTime();
+        u64 elapsed = now - startTime;
 
-        // Blink occasionally
+        // Messages appear one at a time
+        int slot = (elapsed / MESSAGE_TIME) % MESSAGE_COUNT;
+
+        // Annoyer talks for part of each message interval
+        bool talking =
+            (elapsed % MESSAGE_TIME) < TALK_TIME;
+
+        // Update bottom screen only when necessary
+        if (slot != lastSlot || talking != lastTalking)
+        {
+            consoleSelect(&bottomScreen);
+            consoleClear();
+
+            printf("\x1b[32m");
+            printf("==============================\n");
+            printf("         MESSAGE.LOG\n");
+            printf("==============================\n\n");
+
+            if (talking)
+                printf("> %s\n\n", messages[slot]);
+            else
+                printf("> ...\n\n");
+
+            printf("------------------------------\n");
+            printf(" PRESS START TO EXIT");
+
+            lastSlot = slot;
+            lastTalking = talking;
+        }
+
+        // Occasional blinking
         bool blink = (now % 5000) < 140;
 
-        // Animate the ECG waveform
-        int phase = (int)(now / 100) % 16;
+        // Waveform only animates while talking
+        int phase = talking ?
+            (int)((elapsed / 110) % 16) : 0;
 
-        // Draw Annoyer on the upper screen
+        // Draw upper screen
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
         C2D_TargetClear(top, BLACK);
         C2D_SceneBegin(top);
 
         // Header
-        C2D_DrawText(&title,
+        C2D_DrawText(
+            &title,
             C2D_WithColor | C2D_AlignCenter,
-            200, 25, 0, 0.8f, 0.8f, GREEN);
+            200, 15, 0,
+            0.9f, 0.9f, GREEN
+        );
 
-        drawLine(35, 55, 365, 55);
+        drawLine(35, 48, 365, 48);
 
-        C2D_DrawText(&status,
+        C2D_DrawText(
+            &status,
             C2D_WithColor | C2D_AlignCenter,
-            200, 72, 0, 0.65f, 0.65f, GREEN);
+            200, 58, 0,
+            0.75f, 0.75f, GREEN
+        );
 
-        // Eyes
-        drawEye(160, 112, blink);
-        drawEye(240, 112, blink);
+        // Larger eyes
+        drawEye(140, 112, blink);
+        drawEye(260, 112, blink);
 
-        // Mouth
-        drawWaveform(phase);
+        // Larger mouth
+        drawWaveform(talking, phase);
 
-        // Status label
-        C2D_DrawText(&host,
+        // Status
+        C2D_DrawText(
+            &host,
             C2D_WithColor | C2D_AlignCenter,
-            200, 195, 0, 0.55f, 0.55f, GREEN);
+            200, 215, 0,
+            0.65f, 0.65f, GREEN
+        );
 
         C3D_FrameEnd(0);
     }
 
     // Cleanup
     C2D_TextBufDelete(textBuffer);
+
     C2D_Fini();
     C3D_Fini();
     gfxExit();
