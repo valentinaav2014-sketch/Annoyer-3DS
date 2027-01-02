@@ -17,18 +17,19 @@ static void drawEye(float cx, float cy, bool blink)
 {
     if (blink)
     {
-        drawLine(cx - 17, cy, cx + 17, cy);
+        drawLine(cx - 19, cy, cx + 19, cy);
         return;
     }
 
-    float previousX = cx - 17;
+    float previousX = cx + 19.0f;
     float previousY = cy;
 
-    for (int i = 1; i <= 12; i++)
+    for (int i = 1; i <= 36; i++)
     {
-        float angle = 3.14159f * (float)i / 12.0f;
-        float x = cx - 17.0f * cosf(angle);
-        float y = cy - 12.0f * sinf(angle);
+        float angle = 6.2831853f * i / 36.0f;
+
+        float x = cx + 19.0f * cosf(angle);
+        float y = cy + 19.0f * sinf(angle);
 
         drawLine(previousX, previousY, x, y);
 
